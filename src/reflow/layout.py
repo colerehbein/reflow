@@ -53,7 +53,11 @@ BOTTOM_BAND = 0.12
 # band is generous (0.78) because note runs start above the printed footer.
 FOOTNOTE_BAND = 0.78
 FOOTNOTE_SIZE_RATIO = 0.85
-NOTE_MARKER_RE = re.compile(r"^\s*(\[\d+\]|\d+[.)]?|[*†‡§])\s")
+# A bare numeral only marks a note when it is punctuated ("2. ", "3) ") or when
+# the word after it is capitalised ("1 Cf. …"), because digit-initial prose sits
+# at the foot of pages too: "1941 was the year…", "42 men were lost…". Bracketed
+# and symbol markers are unambiguous and stay as they were.
+NOTE_MARKER_RE = re.compile(r"^\s*(?:\[\d+\]|[*†‡§]|\d+[.)]|\d+(?=\s+[A-Z]))\s")
 
 
 # ---------------------------------------------------------------- furniture

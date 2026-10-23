@@ -187,6 +187,80 @@ def test_page_number_is_not_a_footnote():
           str([(b.kind, b.text[:20]) for b in blocks if b.kind == "footnote"]))
 
 
+def test_digit_initial_prose_is_not_a_note():
+    print("- digit-initial prose at the foot is NOT a footnote (year / count openers)")
+    for text in (
+        "1941 was the year the ships went out to the far grounds and came back empty.",
+        "42 men were lost that season, and their names were cut into the harbour stone.",
+    ):
+        blocks = assemble([body_page(0, line(text, NOTE_TOP, size=10.0, page=0))])
+        check(f"no footnote block for {text[:9]!r}",
+              not by_kind(blocks, "footnote"),
+              str([(b.kind, b.text[:40]) for b in by_kind(blocks, "footnote")]))
+        check(f"prose survives as paragraph text for {text[:9]!r}",
+              any(text.split(",")[0][:25] in b.text for b in by_kind(blocks, "paragraph")),
+              " || ".join(b.text[:50] for b in by_kind(blocks, "paragraph")))
+
+
+def test_marker_forms_still_detect_notes():
+    print("- every real note-marker form still opens a footnote at body size")
+    cases = [
+        ("[2] A note on the 1851 edition and its errata.", "bracketed"),
+        ("1 First note about the whale fishery and its profits.", "bare digit + capital"),
+        ("2. Another note about the white whale and the industry.", "digit period"),
+        ("3) A third note about the crew and their shares.", "digit paren"),
+        ("* A starred note about the text as printed.", "asterisk"),
+    ]
+    for text, label in cases:
+        blocks = assemble([body_page(0, line(text, NOTE_TOP, size=10.0, page=0))])
+        notes = by_kind(blocks, "footnote")
+        check(f"{label} marker opens a note", len(notes) == 1,
+              str([(b.kind, b.text[:30]) for b in blocks]))
+        check(f"{label} marker kept at the note start",
+              bool(notes) and notes[0].text.startswith(text.split()[0]),
+              notes[0].text[:20] if notes else "none")
+
+
+def test_size_boundary_is_strict():
+    print("- size gate is strict: exactly body*0.85 is still body text")
+    # body size on these pages is 10.0, so 8.5 sits exactly on the threshold
+    foot = line("The whale swam onward through the long afternoon light.", NOTE_TOP,
+                size=8.5, page=0)
+    blocks = assemble([body_page(0, foot)])
+    check("exactly 0.85*body is NOT a footnote", not by_kind(blocks, "footnote"),
+          str([(b.kind, b.text[:40]) for b in by_kind(blocks, "footnote")]))
+    check("exactly 0.85*body stays paragraph text",
+          any("long afternoon light" in b.text for b in by_kind(blocks, "paragraph")),
+          " || ".join(b.text[:50] for b in by_kind(blocks, "paragraph")))
+    # one hair below the threshold it IS a note: the gate really sits at 0.85
+    just_under = line("The whale swam onward through the long afternoon light.", NOTE_TOP,
+                      size=8.4, page=0)
+    blocks = assemble([body_page(0, just_under)])
+    check("just under 0.85*body IS a footnote", len(by_kind(blocks, "footnote")) == 1,
+          str([(b.kind, b.text[:40]) for b in blocks]))
+
+
+def test_band_boundary_is_strict():
+    print("- band gate is strict: bottom exactly at 0.78*height is NOT a footnote")
+    # bottom = 624.0 == 0.78 * 800, with a small size and a marker so only the
+    # band gate can keep this line out of the footnotes
+    size = 8.0
+    text = "1 Cf. the whale fishery, chapter 42, for the full account."
+    at_band = line(text, H * 0.78 - size * 1.2, size=size, page=0)
+    check("fixture bottom sits exactly on the band",
+          abs(at_band.bottom - H * 0.78) < 1e-9, repr(at_band.bottom))
+    blocks = assemble([body_page(0, at_band)])
+    check("bottom at exactly 0.78*height is NOT a footnote",
+          not by_kind(blocks, "footnote"),
+          str([(b.kind, b.text[:40]) for b in by_kind(blocks, "footnote")]))
+    # just below the band it IS a note
+    below = line(text, H * 0.78 - size * 1.2 + 0.5, size=size, page=0)
+    blocks = assemble([body_page(0, below)])
+    check("bottom just below 0.78*height IS a footnote",
+          len(by_kind(blocks, "footnote")) == 1,
+          str([(b.kind, b.text[:40]) for b in blocks]))
+
+
 def test_multiple_pages_of_notes():
     print("- notes on successive pages each stay footnotes")
     n1 = line("1 First note at the foot of page one, small type.", NOTE_TOP, size=8.0, page=0)
@@ -208,6 +282,10 @@ if __name__ == "__main__":
     test_marker_stays_first()
     test_body_size_bottom_line_is_not_a_note()
     test_page_number_is_not_a_footnote()
+    test_digit_initial_prose_is_not_a_note()
+    test_marker_forms_still_detect_notes()
+    test_size_boundary_is_strict()
+    test_band_boundary_is_strict()
     test_multiple_pages_of_notes()
     print(f"\n{PASS} passed, {FAIL} failed")
     raise SystemExit(1 if FAIL else 0)
