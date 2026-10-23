@@ -10,6 +10,10 @@ import pymupdf
 from .model import ImageRef, Line, Page, Span
 
 MIN_TEXT_CHARS = 20  # below this a page counts as scanned
+# At/above this share of the page a raster is the scan's background plate, not
+# an illustration.  Same figure layout.assemble gates the drop on, so a raster a
+# tiny bit under the line is never both kept and dropped.
+SUBSTRATE_SHARE = 0.6
 
 
 def extract_pages(pdf_path: str, max_pages: int | None = None) -> list[Page]:
@@ -55,6 +59,7 @@ def _extract_page(doc, page, pno: int) -> Page:
 def _extract_images(doc, page, pno: int) -> list[ImageRef]:
     refs: list[ImageRef] = []
     seen: set[int] = set()
+    page_area = max(1.0, page.rect.width * page.rect.height)
     for img in page.get_images(full=True):
         xref = img[0]
         if xref in seen:
@@ -70,6 +75,11 @@ def _extract_images(doc, page, pno: int) -> list[ImageRef]:
         if not rects:
             continue
         r = max(rects, key=lambda q: q.width * q.height)
+        # Kind is decided by how much of the page the raster covers, not by the
+        # fact that it came through the digital path: a scan's background plate
+        # is page-wide, while a real illustration embedded in a text page is
+        # small and must survive.  Weighing provenance instead dropped those.
+        share = (r.width * r.height) / page_area
         refs.append(
             ImageRef(
                 xref=xref,
@@ -80,7 +90,7 @@ def _extract_images(doc, page, pno: int) -> list[ImageRef]:
                 x1=r.x1,
                 y1=r.y1,
                 page_no=pno,
-                kind="substrate",
+                kind="substrate" if share >= SUBSTRATE_SHARE else "figure",
             )
         )
     return refs

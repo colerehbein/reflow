@@ -74,16 +74,20 @@ class Line:
 class ImageRef:
     """A raster image with its position on the page (PDF points).
 
-    ``kind`` records where the pixels came from:
+    ``kind`` says what the pixels are, decided by how much of the page they
+    cover — never by which extractor produced them:
 
-    * ``substrate`` — a page-wide raster lifted straight out of the PDF
-      (:mod:`reflow.read`); on a page that already has real text this is the
-      scan's background plate, not an illustration, so LAYOUT drops it.
-    * ``figure`` — content: an illustration, and also a scanned figure
-      recovered from the page render by :mod:`reflow.figures`.
+    * ``substrate`` — a page-wide raster, at least 60% of the page area
+      (``reflow.read.SUBSTRATE_SHARE``).  Lifted out of the PDF by
+      :mod:`reflow.read`, this is a scan's background plate rather than an
+      illustration, so LAYOUT drops it on a page that already has real text.
+    * ``figure`` — content: a scanned figure recovered from the page render by
+      :mod:`reflow.figures`, or a small embedded raster from the digital path
+      (:mod:`reflow.read`), which is what makes a genuine illustration on a
+      text page survive.
 
-    Only ``substrate`` is ever dropped; a full-page plate on a text page
-    survives.
+    Only ``substrate`` is ever dropped, and only when it is at least 60% of the
+    page on a text page; a full-page *figure* on a text page survives.
     """
     xref: int
     ext: str

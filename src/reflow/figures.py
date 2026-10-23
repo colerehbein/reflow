@@ -7,7 +7,7 @@ page) and the printed illustrations are just ink.
 
 This module finds that ink.  Method, deliberately coarse and cheap:
 
-1. binarise the render (gray < ``INK_LEVEL`` is ink);
+1. binarise the render (gray < ``FIGURE_INK_LEVEL`` is ink);
 2. punch out every tesseract word box, dilated by ``DILATE`` pixels, so the
    remaining ink is ink that no word claimed — drawings, rules, ornaments;
 3. bin the rest into a ``CELL``-pixel grid and mark cells whose ink fraction
@@ -18,12 +18,12 @@ This module finds that ink.  Method, deliberately coarse and cheap:
 5. bbox what is left, drop anything under ``MIN_SHARE`` of the page, and crop
    the region out of the render as PNG.
 
-A region covering ``PLATE_SHARE`` (70%) of the page is a full-page plate — a
-frontispiece or colour plate printed to the margins.  It is kept whole: this
-is exactly the kind of image :mod:`reflow.layout` used to drop as "scan
-substrate" when it arrived through the digital path, which is why
-:class:`reflow.model.ImageRef` now carries a ``kind`` (``figure`` here,
-``substrate`` for a page-wide raster extracted by :mod:`reflow.read`).
+A full-page plate — a frontispiece or colour plate printed to the margins —
+comes out as one region covering the page.  Nothing insets a region, so its
+crop box is the ink's bounding box and a full-bleed plate crops to the whole
+page; that is the point, since :mod:`reflow.layout` keeps ``figure`` on a text
+page.  :class:`reflow.model.ImageRef` therefore carries a ``kind`` (``figure``
+here, ``substrate`` for a page-wide raster lifted by :mod:`reflow.read`).
 
 Coordinates come back in PDF points (top-left origin), the same convention
 :mod:`reflow.read` uses, so :func:`reflow.layout.assemble` can interleave
@@ -32,6 +32,7 @@ figures with text lines by y without knowing they came from pixels.
 from __future__ import annotations
 
 import io
+import math
 from collections import deque
 from typing import Sequence
 
@@ -40,13 +41,14 @@ from PIL import Image, ImageChops, ImageDraw
 from .italics import to_gray
 from .model import ImageRef
 
-INK_LEVEL = 160      # gray below this counts as ink
+# Deliberately stricter than italics.INK_LEVEL (128): slant measurement wants
+# every antialiased glyph pixel, whereas a figure mask wants solid ink only.
+FIGURE_INK_LEVEL = 160  # gray below this counts as ink
 DILATE = 3           # px of slack around every word box
 CELL = 14            # grid cell, px
 INK_FRACTION = 0.06  # share of a cell that must be ink for the cell to count
 MERGE_GAP = CELL     # regions closer than this (px) are one figure
 MIN_SHARE = 0.02     # smallest figure, as a share of the page area
-PLATE_SHARE = 0.70   # at/above this share the region is a full-page plate
 MAX_REGIONS = 8      # keeps a noisy scan from producing dozens of slivers
 
 
@@ -54,7 +56,7 @@ def find_regions(
     img: Image.Image,
     boxes: Sequence[Sequence[float]],
     *,
-    ink_level: int = INK_LEVEL,
+    ink_level: int = FIGURE_INK_LEVEL,
     dilate: int = DILATE,
     cell: int = CELL,
     ink_fraction: float = INK_FRACTION,
@@ -104,6 +106,10 @@ def extract_figures(
     """
     if img.width <= 0 or img.height <= 0:
         return []
+    if not (_usable_size(page_w) and _usable_size(page_h)):
+        raise ValueError(
+            f"page size must be positive and finite, got {page_w!r} x {page_h!r}"
+        )
     sx = page_w / img.width
     sy = page_h / img.height
     refs: list[ImageRef] = []
@@ -127,18 +133,21 @@ def extract_figures(
     return refs
 
 
-def is_plate(img: Image.Image, box: tuple[float, float, float, float],
-             share: float = PLATE_SHARE) -> bool:
-    """Does *box* cover at least *share* of *img*?  (A full-page plate.)"""
-    page_area = float(img.width * img.height)
-    x0, y0, x1, y1 = box
-    return page_area > 0 and (x1 - x0) * (y1 - y0) / page_area >= share
-
-
 # ---------------------------------------------------------------- internals
+
+def _usable_size(value: float) -> bool:
+    """True for a real, positive, finite page dimension."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(v) and v > 0.0
+
 
 def _figure_xref(page_no: int, idx: int) -> int:
     """Negative xref: figure crops have no PDF object, and must not collide."""
+    # stride 100 per page, so idx must stay below it; MAX_REGIONS (8) bounds idx
+    assert 0 <= idx < 100 and MAX_REGIONS < 100, (idx, MAX_REGIONS)
     return -(page_no * 100 + idx + 1)
 
 
@@ -162,13 +171,21 @@ def _ink_outside_boxes(
             left, top, width, height = (float(v) for v in box)
         except (TypeError, ValueError):
             continue
+        if not all(map(math.isfinite, (left, top, width, height))):
+            continue
         if width <= 0 or height <= 0:
             continue
-        draw.rectangle(
-            [max(0, left - dilate), max(0, top - dilate),
-             min(iw - 1, left + width + dilate), min(ih - 1, top + height + dilate)],
-            fill=255,
-        )
+        # Clamp each edge, then drop the rect if clamping inverted it: a box
+        # whose near edge is inside the render and whose far edge is outside
+        # (e.g. (1560, 60, 280, 18) on a 1538x2300 render) clamps to x1 < x0,
+        # and ImageDraw.rectangle raises ValueError on that.
+        x0 = max(0, left - dilate)
+        y0 = max(0, top - dilate)
+        x1 = min(iw - 1, left + width + dilate)
+        y1 = min(ih - 1, top + height + dilate)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        draw.rectangle([x0, y0, x1, y1], fill=255)
     return ImageChops.subtract(ink, claimed)
 
 

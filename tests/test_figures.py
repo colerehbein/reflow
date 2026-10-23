@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import pymupdf  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from reflow import figures, layout, ocr  # noqa: E402
+from reflow import figures, layout, ocr, read  # noqa: E402
 from reflow.model import ImageRef, Line, Page, Span  # noqa: E402
 from reflow.pipeline import convert  # noqa: E402
 
@@ -116,9 +116,33 @@ def test_regions():
     add_drawing(plate, (20, 20, 580, 780))
     plate_regions = figures.find_regions(plate, [])
     check("full-page plate -> one region", len(plate_regions) == 1, str(plate_regions))
-    check("full-page plate keeps the whole crop",
-          bool(plate_regions) and figures.is_plate(plate, plate_regions[0]),
-          str(plate_regions))
+    if plate_regions:
+        px0, py0, px1, py1 = plate_regions[0]
+        plate_share = (px1 - px0) * (py1 - py0) / (600 * 800)
+        check("plate region covers >=70% of the page (nothing insets it)",
+              plate_share >= 0.70, f"{plate_share:.3f}")
+
+    # a full-bleed render has no margin to crop: the region box IS the page box
+    bleed = Image.new("L", (600, 800), 0)
+    check("full-bleed plate region box equals the page box",
+          figures.find_regions(bleed, []) == [(0, 0, 600, 800)],
+          str(figures.find_regions(bleed, [])))
+
+    # a word box whose near edge is inside the render but whose far edge is
+    # outside (1538x2300 render, box (1560, 60, 280, 18)) used to clamp to
+    # x0=1557, x1=1537 and make ImageDraw.rectangle raise ValueError, killing
+    # the whole page conversion.
+    big = Image.new("L", (1538, 2300), 255)
+    fill(big, (200, 1200, 500, 1500))
+    try:
+        big_regions = figures.find_regions(big, [(1560, 60, 280, 18)])
+    except Exception as exc:  # the crash this test exists to prevent
+        check("off-page word box does not raise", False, f"{type(exc).__name__}: {exc}")
+        big_regions = []
+    else:
+        check("off-page word box does not raise", True)
+    check("extraction continues past an off-page box (region still found)",
+          len(big_regions) == 1, str(big_regions))
 
     # two drawings -> two regions, in reading order (top to bottom)
     two, two_boxes = page_with_text()
@@ -165,6 +189,20 @@ def test_extract_figures():
     check("text-only page yields no refs",
           figures.extract_figures(clean, clean_boxes, 300.0, 400.0) == [])
 
+    # a degenerate page size must be rejected, not turned into (0,0,0,0)/NaN
+    for bad_w, bad_h in ((0.0, 400.0), (300.0, 0.0), (-1.0, 400.0),
+                         (float("nan"), 400.0), (300.0, float("inf"))):
+        try:
+            figures.extract_figures(img, boxes, bad_w, bad_h, page_no=7)
+        except ValueError:
+            ok = True
+            detail = ""
+        except Exception as exc:
+            ok, detail = False, f"wrong error {type(exc).__name__}: {exc}"
+        else:
+            ok, detail = False, "no error raised"
+        check(f"degenerate page size {bad_w}x{bad_h} rejected", ok, detail)
+
 
 # ------------------------------------------------- 3. substrate vs figure
 
@@ -199,10 +237,55 @@ def test_kind_gate():
           any(b.kind == "image" for b in small_sub),
           str([b.kind for b in small_sub]))
 
-    # read.py is the substrate producer
-    from reflow import read  # noqa: F401  (import check: read wires the tag)
-    ref = ImageRef(xref=1, ext="png", bytes_=b"", x0=0, y0=0, x1=1, y1=1, page_no=0)
-    check("ImageRef defaults to 'figure' (content, not substrate)", ref.kind == "figure", ref.kind)
+
+# --------------------------------------- 3b. read.py decides kind by area share
+
+def _pdf_with_image(path: str, image_rect, w: float = 612.0, h: float = 792.0) -> None:
+    """A digital PDF: real text + one embedded raster placed at *image_rect*."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=w, height=h)
+    art = Image.new("RGB", (200, 200), (255, 255, 255))
+    d = ImageDraw.Draw(art)
+    d.rectangle([4, 4, 195, 195], outline=(0, 0, 0), width=4)
+    for i in range(6):
+        d.line([20, 20 + i * 28, 180, 24 + i * 28], fill=(10, 10, 10), width=3)
+    buf = io.BytesIO()
+    art.save(buf, format="PNG")
+    page.insert_image(pymupdf.Rect(*image_rect), stream=buf.getvalue())
+    for i in range(12):
+        page.insert_text((72, 110 + i * 22), BODY[:70], fontname="helv", fontsize=10)
+    doc.save(path)
+    doc.close()
+
+
+def test_read_kind(tmp: str):
+    print("[read: kind comes from the area share, not from provenance]")
+    small_pdf = os.path.join(tmp, "small_image.pdf")
+    # 188x160 pt of 612x792 = 6.2% of the page: an illustration, not a plate
+    _pdf_with_image(small_pdf, (72, 400, 260, 560))
+    pages = read.extract_pages(small_pdf)
+    check("read: one page parsed", len(pages) == 1, str(len(pages)))
+    if not pages:
+        return
+    page = pages[0]
+    check("read: page carries real text", page.text_chars >= 40, str(page.text_chars))
+    kinds = [i.kind for i in page.images]
+    check("read: a small embedded raster is tagged 'figure'", kinds == ["figure"], str(kinds))
+    blocks = layout.assemble(pages)
+    check("read: the small illustration survives layout.assemble",
+          any(b.kind == "image" for b in blocks), str([b.kind for b in blocks]))
+
+    full_pdf = os.path.join(tmp, "full_image.pdf")
+    _pdf_with_image(full_pdf, (0, 0, 612, 792))
+    fpages = read.extract_pages(full_pdf)
+    check("read: full-page pdf parsed", len(fpages) == 1, str(len(fpages)))
+    if not fpages:
+        return
+    fkinds = [i.kind for i in fpages[0].images]
+    check("read: a page-wide raster is tagged 'substrate'", fkinds == ["substrate"], str(fkinds))
+    fblocks = layout.assemble(fpages)
+    check("read: that substrate is still dropped on a text page",
+          not any(b.kind == "image" for b in fblocks), str([b.kind for b in fblocks]))
 
 
 # ------------------------------------------------------- 4. OCR stage wiring
@@ -317,6 +400,8 @@ def main() -> int:
     test_regions()
     test_extract_figures()
     test_kind_gate()
+    with tempfile.TemporaryDirectory() as tmp:
+        test_read_kind(tmp)
     font_file = _find_font()
     if font_file is None:
         check("system font available for the OCR fixture", False, "no truetype found")
