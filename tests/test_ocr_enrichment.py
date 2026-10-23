@@ -3,13 +3,16 @@
 Two layers:
 
 1. ``reflow.italics`` is exercised directly on synthetic PIL images (vertical
-   bars vs slanted bars), so the classifier's correctness does not depend on
-   tesseract's OCR quality.
+   bars vs slanted bars, a solid ink slab for the ``MIN_GAIN`` gate, and a
+   two-tone page so a mixed line's vote is tested word-position-independently),
+   so the classifier's correctness does not depend on tesseract's OCR quality.
 2. A PDF is rendered with real system fonts — interleaved roman and italic
    words, italic tokens distinguishable from roman ones — then pushed through
    the real OCR path (``reflow.ocr._ocr_one`` / ``_words_by_line``) and the
    word-level classification is scored against ground truth.  Precision and
-   recall must both clear 0.8.
+   recall must both clear 0.8, and ``SLOPE_THRESHOLD`` must fall inside the
+   |slope| gap the fixture itself measures.  This is the reproducible source for
+   the numbers quoted in the ``reflow.italics`` module docstring.
 
 Run: env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/test_ocr_enrichment.py
 """
@@ -80,6 +83,27 @@ def bars_image(slant: float, n: int = 4, w: int = 180, h: int = 48, stroke: int 
     return img
 
 
+def two_tone_image(left_slant: float, right_slant: float, w: int = 360, h: int = 48,
+                   stroke: int = 3) -> tuple[Image.Image, tuple[int, int, int, int],
+                                             tuple[int, int, int, int]]:
+    """Page whose left half holds bars sheared by *left_slant*, right half by *right_slant*.
+
+    Returns ``(image, left_box, right_box)``; each box covers exactly its half, so
+    the two words can be voted on as if they came from one OCR'd line.
+    """
+    img = Image.new("L", (w, h), 255)
+    d = ImageDraw.Draw(img)
+    half = w // 2
+    for slant, x0 in ((left_slant, 0), (right_slant, half)):
+        n = 4
+        for k in range(n):
+            cx = x0 + 14 + k * (half - 28) / max(1, n - 1)
+            for y in range(6, h - 6):
+                x = cx + slant * (y - h / 2)
+                d.rectangle([x, y, x + stroke - 1, y], fill=0)
+    return img, (0, 0, half, h), (half, 0, w - half, h)
+
+
 def test_classifier():
     print("[classifier: synthetic bars]")
     upright = bars_image(0.0)
@@ -98,6 +122,24 @@ def test_classifier():
     check("threshold sits between the two renders",
           italics.SLOPE_THRESHOLD < abs(s_it.slope) and abs(s_up.slope) < italics.SLOPE_THRESHOLD,
           f"upright={abs(s_up.slope):.3f} italic={abs(s_it.slope):.3f} thr={italics.SLOPE_THRESHOLD}")
+
+    # the gain gate.  A solid slab of ink has no stems to stack, so the argmax
+    # wanders to a steep slope on a flat landscape; only MIN_GAIN rejects it.
+    slab = Image.new("L", (180, 48), 255)
+    ImageDraw.Draw(slab).rectangle([10, 8, 169, 39], fill=0)
+    s_slab = italics.measure(slab, (0, 0, 180, 48))
+    check("solid slab: slope past the threshold but gain under MIN_GAIN",
+          abs(s_slab.slope) > italics.SLOPE_THRESHOLD and s_slab.gain < italics.MIN_GAIN,
+          f"slope={s_slab.slope:+.3f} gain={s_slab.gain:.3f}")
+    check("solid slab: slope alone is not enough, MIN_GAIN rejects it",
+          italics.is_italic(slab, (0, 0, 180, 48)) is False,
+          f"slope={s_slab.slope:+.3f} gain={s_slab.gain:.3f}")
+    check("solid slab: same box turns italic once the gain gate is relaxed",
+          italics.is_italic(slab, (0, 0, 180, 48), min_gain=1.0) is True,
+          f"slope={s_slab.slope:+.3f} gain={s_slab.gain:.3f}")
+    check("slanted bars: gain clears MIN_GAIN, so the gate is not what rejects the slab",
+          italics.measure(slanted, (0, 0, 180, 48)).gain >= italics.MIN_GAIN,
+          f"gain={s_it.gain:.3f} MIN_GAIN={italics.MIN_GAIN}")
 
     # RGB input takes the same path as the OCR stage's page image
     rgb = slanted.convert("RGB")
@@ -129,6 +171,33 @@ def test_classifier():
              {"t": "gamma", "box": box}]
     check("vote: unmeasurable words do not vote",
           italics.italic_vote(upright, mixed)[2] == 3)
+
+    # mixed line: slanted bars on one half, upright on the other, one word each.
+    # The decision must be the majority, never "the first word wins".
+    def line(img: Image.Image, boxes: list[tuple]) -> list[dict]:
+        return [{"t": t, "box": b} for t, b in zip(("alpha", "beta", "gamma"), boxes)]
+
+    ro_it, ro_left, ro_right = two_tone_image(0.0, -0.22)   # roman | italic
+    it_ro, it_left, it_right = two_tone_image(-0.22, 0.0)   # italic | roman
+    check("two-tone halves measure as drawn",
+          italics.is_italic(ro_it, ro_left) is False and italics.is_italic(ro_it, ro_right) is True
+          and italics.is_italic(it_ro, it_left) is True and italics.is_italic(it_ro, it_right) is False,
+          f"roman|italic={italics.is_italic(ro_it, ro_left)}/{italics.is_italic(ro_it, ro_right)} "
+          f"italic|roman={italics.is_italic(it_ro, it_left)}/{italics.is_italic(it_ro, it_right)}")
+
+    check("vote: 2 of 3 italic (italic words first) -> italic",
+          italics.line_is_italic(it_ro, line(it_ro, [it_left, it_left, it_right])) is True)
+    check("vote: 2 of 3 italic (italic words last) -> italic",
+          italics.line_is_italic(ro_it, line(ro_it, [ro_left, ro_right, ro_right])) is True)
+    check("vote: 1 of 3 italic (italic word first) -> roman",
+          italics.line_is_italic(it_ro, line(it_ro, [it_left, it_right, it_right])) is False)
+    check("vote: 1 of 3 italic (italic word last) -> roman",
+          italics.line_is_italic(ro_it, line(ro_it, [ro_left, ro_left, ro_right])) is False)
+    check("vote: mixed line reports (verdict, italic, measurable)",
+          italics.italic_vote(it_ro, line(it_ro, [it_left, it_right, it_right])) == (False, 1, 3),
+          str(italics.italic_vote(it_ro, line(it_ro, [it_left, it_right, it_right]))))
+    check("vote: a tie is not italic",
+          italics.line_is_italic(it_ro, line(it_ro, [it_left, it_right])) is False)
 
 
 # --------------------------------------------------------------------------
@@ -187,12 +256,17 @@ def test_ocr_end_to_end(tmp: str, fonts: tuple[str, str]):
     italic_set = {t.lower() for t in ITALIC_TOKENS}
     roman_set = {t.lower() for t in ROMAN_TOKENS}
     tp = fp = fn = tn = 0
+    roman_slopes: list[float] = []
+    italic_slopes: list[float] = []
     for words in groups:
         for w in words:
             low = (w["t"] or "").lower().strip(".,;:!?\"'()[]{}")
             if low not in italic_set and low not in roman_set:
                 continue
             truth = low in italic_set
+            meas = italics.measure(img, w["box"])
+            if meas.measurable:
+                (italic_slopes if truth else roman_slopes).append(abs(meas.slope))
             pred = italics.is_italic(img, w["box"], w["t"])
             if truth and pred:
                 tp += 1
@@ -211,8 +285,18 @@ def test_ocr_end_to_end(tmp: str, fonts: tuple[str, str]):
     check("e2e: enough ground-truthed words to score", matched >= 12, f"matched={matched}")
     check("e2e: precision >= 0.8", precision >= 0.8, f"precision={precision:.3f}")
     check("e2e: recall >= 0.8", recall >= 0.8, f"recall={recall:.3f}")
-    check("e2e: classifier threshold in the measured gap",
-          abs(italics.SLOPE_THRESHOLD) > 0.0, f"thr={italics.SLOPE_THRESHOLD}")
+
+    # the thresholds must sit inside the gap this fixture actually measures:
+    # every roman word below SLOPE_THRESHOLD, every italic word above it.
+    max_roman = max(roman_slopes, default=1.0)
+    min_italic = min(italic_slopes, default=0.0)
+    print(f"    measured |slope|: roman max={max_roman:.3f} (n={len(roman_slopes)}), "
+          f"italic min={min_italic:.3f} (n={len(italic_slopes)})")
+    check("e2e: threshold sits in the measured gap between roman and italic words",
+          bool(roman_slopes) and bool(italic_slopes)
+          and max_roman < italics.SLOPE_THRESHOLD < min_italic,
+          f"roman max |slope|={max_roman:.3f} thr={italics.SLOPE_THRESHOLD} "
+          f"italic min |slope|={min_italic:.3f}")
 
     # the wiring: Line spans must carry FLAG_ITALIC on italic lines
     page = ocr._ocr_one(pdf, 0, ocr.DPI)

@@ -91,6 +91,9 @@ def _words_by_line(img: Image.Image, scale: float) -> list[list[dict]]:
 
 def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
     img, page_w, page_h, scale = _render_page(pdf_path, pno, dpi)
+    # Grey the page once: the slant classifier would otherwise re-convert the
+    # whole RGB page for every word it measures.
+    gray = italics.to_gray(img)
 
     lines: list[Line] = []
     for words in _words_by_line(img, scale):
@@ -103,7 +106,7 @@ def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
         y1 = max(w["y1"] for w in words)
         # OCR has no font metadata: synthesize a size from the glyph box height.
         size = round(max(1.0, (y1 - y0) * 0.72), 1)
-        italic, _votes, _measured = italics.italic_vote(img, words)
+        italic, _votes, _measured = italics.italic_vote(gray, words)
         lines.append(
             Line(
                 spans=[Span(text=text, size=size, font="ocr",

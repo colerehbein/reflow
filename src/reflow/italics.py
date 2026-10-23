@@ -22,20 +22,25 @@ antialiased stems can tilt the argmax far from zero on a nearly flat landscape.
 So a word only counts as italic when the peak also *beats upright reading* by
 ``MIN_GAIN`` — that gate is what keeps body text clean.
 
-Measured on fixtures/ocr_italics.pdf (four font families, 9-12 pt, clean and
-blurred/noisy): roman words peak at 0.000-0.02 with gain 1.00-1.08, italic at
--0.15 to -0.25 with gain 1.14-1.17.  A per-row ink-centroid regression was
-tried first and rejected — the centroid of a whole word is dominated by which
-letters have ascenders, not by stem slant, so upright words scored up to |0.78|.
+The measurements below are reproduced by ``tests/test_ocr_enrichment.py``,
+which is the source of truth for this classifier: synthetic bar images pin the
+mechanics, and a page rendered with real system fonts at 11 pt is scored
+end-to-end (the test asserts this threshold sits inside the measured gap
+between roman and italic words).  Roman words peak at 0.000-0.02 with gain
+1.00-1.08, italic at -0.15 to -0.25 with gain 1.14-1.17.  A per-row
+ink-centroid regression was tried first and rejected — the centroid of a whole
+word is dominated by which letters have ascenders, not by stem slant, so
+upright words scored up to |0.78|.
 
-Words with too much less ink than ``MIN_INK`` pixels, fewer than ``MIN_ROWS``
-usable rows, or fewer than ``MIN_CHARS`` characters are not measurable and are
+Words with too little ink (``MIN_INK`` pixels), fewer than ``MIN_ROWS`` usable
+rows, or fewer than ``MIN_CHARS`` characters are not measurable and are
 reported roman (False): losing the italics of a two-letter word is much cheaper
 than italicising body text.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from PIL import Image
 
@@ -45,7 +50,7 @@ except ImportError:  # pragma: no cover - only on numpy-less installs
     _np = None
 
 INK_LEVEL = 128
-# Chosen empirically from fixtures/ocr_italics.pdf: see module docstring.
+# Chosen empirically: see module docstring and tests/test_ocr_enrichment.py
 SLOPE_THRESHOLD = 0.10
 MIN_GAIN = 1.12
 MIN_INK = 25
@@ -69,13 +74,26 @@ class Slant:
     def measurable(self) -> bool:
         return self.ink >= MIN_INK and self.rows >= MIN_ROWS
 
+    def is_italic(self, threshold: float = SLOPE_THRESHOLD,
+                  min_gain: float = MIN_GAIN) -> bool:
+        """The italic rule, in one place: measurable, leaning, and peaking.
+
+        *threshold* is the minimum ``|slope|``; *min_gain* is how much the
+        argmax must beat upright reading.  Every caller (``is_italic``,
+        ``italic_vote``) goes through here.
+        """
+        return (self.measurable
+                and abs(self.slope) > threshold
+                and self.gain >= min_gain)
+
     @property
     def italic(self) -> bool:
-        return self.measurable and abs(self.slope) > SLOPE_THRESHOLD and self.gain >= MIN_GAIN
+        """``is_italic()`` with the module defaults."""
+        return self.is_italic()
 
 
 def to_gray(img: Image.Image) -> Image.Image:
-    """Return an L-mode view of *img*."""
+    """Return an L-mode view of *img* (a no-op, not a copy, when already L)."""
     if img.mode == "L":
         return img
     return img.convert("L")
@@ -97,35 +115,44 @@ def _crop(img: Image.Image, box) -> Image.Image | None:
     return img.crop((x0, y0, x1, y1))
 
 
-def ink_point_count(img: Image.Image, box, ink_level: int = INK_LEVEL) -> int:
-    """Number of ink pixels inside *box* (0 when the box is unusable)."""
-    crop = _crop(to_gray(img), box)
-    if crop is None:
-        return 0
-    w, h = crop.size
-    px = crop.load()
-    return sum(1 for yy in range(h) for xx in range(w) if px[xx, yy] < ink_level)  # type: ignore[index]
+def _ink_columns(crop: Image.Image, ink_level: int) -> tuple[Any, Any, int]:
+    """Ink pixel coordinates inside *crop* as (xs, ys), plus the crop height in rows.
 
-
-def _ink_points(crop: Image.Image, ink_level: int) -> tuple[list[tuple[int, int]], int]:
-    """Ink pixels inside *crop* as (x, y) pairs, plus the crop width/height row counts."""
+    With numpy the two coordinate sequences are ndarrays; otherwise plain lists.
+    """
     w, h = crop.size
     if _np is not None:
         arr = _np.asarray(crop, dtype=_np.uint8) < ink_level
         ys, xs = _np.nonzero(arr)
-        return list(zip(xs.tolist(), ys.tolist())), h
+        return xs, ys, h
     px = crop.load()
     pts = [(xx, yy) for yy in range(h) for xx in range(w) if px[xx, yy] < ink_level]  # type: ignore[index]
-    return pts, h
+    return [p[0] for p in pts], [p[1] for p in pts], h
 
 
-def _concentration(xs, ys, slant: float) -> float:
-    """``sum(h**2)/n`` for ink sheared by *slant* and binned into 1 px columns."""
+def _usable_rows(ys: Any, height: int) -> int:
+    """Rows of the crop holding at least two ink pixels."""
+    if _np is not None and isinstance(ys, _np.ndarray):
+        return int((_np.bincount(ys, minlength=height) >= 2).sum())
+    counts = [0] * height
+    for y in ys:
+        counts[y] += 1
+    return sum(1 for c in counts if c >= 2)
+
+
+def _concentration(xs: Any, ys: Any, slant: float) -> float:
+    """``sum(h**2)/n`` for ink sheared by *slant* and binned into 1 px columns.
+
+    *xs*/*ys* are already-arrays on the numpy path; ``asarray`` is a no-op there,
+    so the conversion cost is paid once per word, not once per candidate slant.
+    """
     n = len(xs)
     if not n:
         return 0.0
     if _np is not None:
-        bins = _np.rint(_np.asarray(xs) - slant * _np.asarray(ys)).astype(_np.int64)
+        xa = xs if isinstance(xs, _np.ndarray) else _np.asarray(xs)
+        ya = ys if isinstance(ys, _np.ndarray) else _np.asarray(ys)
+        bins = _np.rint(xa - slant * ya).astype(_np.int64)
         counts = _np.bincount(bins - bins.min())
         return float((counts * counts).sum() / n)
     hist: dict[int, int] = {}
@@ -140,16 +167,11 @@ def measure(img: Image.Image, box, ink_level: int = INK_LEVEL) -> Slant:
     crop = _crop(to_gray(img), box)
     if crop is None:
         return Slant()
-    pts, h = _ink_points(crop, ink_level)
-    ink = len(pts)
-    row_counts = [0] * h
-    for _x, y in pts:
-        row_counts[y] += 1
-    rows = sum(1 for c in row_counts if c >= 2)
+    xs, ys, h = _ink_columns(crop, ink_level)
+    ink = len(xs)
+    rows = _usable_rows(ys, h)
     if ink < MIN_INK or rows < MIN_ROWS:
         return Slant(0.0, 1.0, ink, rows)
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
     best_s = 0.0
     best_v = -1.0
     steps = int(round(COARSE_LIMIT / COARSE_STEP))
@@ -174,10 +196,7 @@ def is_italic(img: Image.Image, box, text: str | None = None,
     """True when the word inside *box* looks italic.  *text* is the OCR'd word."""
     if text is not None and len(text.strip()) < MIN_CHARS:
         return False
-    s = measure(img, box)
-    if not s.measurable:
-        return False
-    return abs(s.slope) > threshold and s.gain >= min_gain
+    return measure(img, box).is_italic(threshold, min_gain)
 
 
 def italic_vote(img: Image.Image, words: list[dict],
@@ -195,18 +214,19 @@ def italic_vote(img: Image.Image, words: list[dict],
         box = wd.get("box")
         if not box:
             continue
-        text = wd.get("t") or ""
-        if len(text.strip()) < MIN_CHARS:
+        if len((wd.get("t") or "").strip()) < MIN_CHARS:
             continue
         s = measure(img, box)
         if not s.measurable:
             continue
         measurable += 1
-        if abs(s.slope) > threshold and s.gain >= min_gain:
+        if s.is_italic(threshold, min_gain):
             italic += 1
     return (measurable > 0 and italic * 2 > measurable), italic, measurable
 
 
-def line_is_italic(img: Image.Image, words: list[dict], threshold: float = SLOPE_THRESHOLD) -> bool:
+def line_is_italic(img: Image.Image, words: list[dict],
+                   threshold: float = SLOPE_THRESHOLD,
+                   min_gain: float = MIN_GAIN) -> bool:
     """Convenience wrapper around :func:`italic_vote`."""
-    return italic_vote(img, words, threshold=threshold)[0]
+    return italic_vote(img, words, threshold=threshold, min_gain=min_gain)[0]
