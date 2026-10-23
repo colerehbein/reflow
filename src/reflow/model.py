@@ -72,7 +72,19 @@ class Line:
 
 @dataclass
 class ImageRef:
-    """A raster image with its position on the page (PDF points)."""
+    """A raster image with its position on the page (PDF points).
+
+    ``kind`` records where the pixels came from:
+
+    * ``substrate`` — a page-wide raster lifted straight out of the PDF
+      (:mod:`reflow.read`); on a page that already has real text this is the
+      scan's background plate, not an illustration, so LAYOUT drops it.
+    * ``figure`` — content: an illustration, and also a scanned figure
+      recovered from the page render by :mod:`reflow.figures`.
+
+    Only ``substrate`` is ever dropped; a full-page plate on a text page
+    survives.
+    """
     xref: int
     ext: str
     bytes_: bytes
@@ -81,6 +93,7 @@ class ImageRef:
     x1: float
     y1: float
     page_no: int
+    kind: str = "figure"
 
     @property
     def area(self) -> float:

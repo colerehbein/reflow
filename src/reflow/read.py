@@ -80,6 +80,7 @@ def _extract_images(doc, page, pno: int) -> list[ImageRef]:
                 x1=r.x1,
                 y1=r.y1,
                 page_no=pno,
+                kind="substrate",
             )
         )
     return refs

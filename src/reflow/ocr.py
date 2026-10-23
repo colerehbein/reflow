@@ -18,7 +18,7 @@ import pymupdf
 import pytesseract
 from PIL import Image
 
-from . import italics
+from . import figures, italics
 from .model import FLAG_ITALIC, Line, Page, Span
 
 DPI = 300
@@ -96,7 +96,10 @@ def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
     gray = italics.to_gray(img)
 
     lines: list[Line] = []
-    for words in _words_by_line(img, scale):
+    word_boxes: list[tuple[int, int, int, int]] = []
+    groups = _words_by_line(img, scale)
+    for words in groups:
+        word_boxes.extend(w["box"] for w in words)
         text = _join_words([w["t"] for w in words])
         if not text:
             continue
@@ -119,7 +122,12 @@ def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
             )
         )
     lines.sort(key=lambda l: (round(l.top, 1), l.x0))
-    return Page(number=pno, width=page_w, height=page_h, lines=lines)
+    page = Page(number=pno, width=page_w, height=page_h, lines=lines)
+    # Ink no word box claimed is a scanned illustration: crop it out of the
+    # same render, so plates survive as figures instead of vanishing with the
+    # page (see figures.py).
+    page.images = figures.extract_figures(img, word_boxes, page_w, page_h, pno)
+    return page
 
 
 def _join_words(words: list[str]) -> str:

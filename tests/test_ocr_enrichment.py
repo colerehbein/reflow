@@ -137,6 +137,14 @@ def test_classifier():
     check("solid slab: same box turns italic once the gain gate is relaxed",
           italics.is_italic(slab, (0, 0, 180, 48), min_gain=1.0) is True,
           f"slope={s_slab.slope:+.3f} gain={s_slab.gain:.3f}")
+    # the line vote must forward min_gain too: a vote that ignores its own
+    # argument would still call the slab roman here.
+    slab_word = [{"t": "alpha", "box": (0, 0, 180, 48)}]
+    check("solid slab: italic_vote forwards min_gain (relaxed -> italic, default -> roman)",
+          italics.italic_vote(slab, slab_word, min_gain=1.0) == (True, 1, 1)
+          and italics.italic_vote(slab, slab_word) == (False, 0, 1),
+          f"relaxed={italics.italic_vote(slab, slab_word, min_gain=1.0)} "
+          f"default={italics.italic_vote(slab, slab_word)}")
     check("slanted bars: gain clears MIN_GAIN, so the gate is not what rejects the slab",
           italics.measure(slanted, (0, 0, 180, 48)).gain >= italics.MIN_GAIN,
           f"gain={s_it.gain:.3f} MIN_GAIN={italics.MIN_GAIN}")

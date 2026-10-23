@@ -209,7 +209,7 @@ def assemble(pages: list[Page]) -> list[Block]:
         ]
         for img in page.images:
             share = img.area / max(1.0, page.width * page.height)
-            if share >= 0.6 and page.text_chars >= 40:
+            if img.kind == "substrate" and share >= 0.6 and page.text_chars >= 40:
                 continue  # full-page scan substrate, not a content illustration
             if img.area >= 0.02 * page.width * page.height:
                 events.append((img.y0, 0, img))
