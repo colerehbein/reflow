@@ -3,6 +3,10 @@
 Renders at 300 dpi, gets word-level boxes from tesseract's TSV, groups words
 into lines by (block, par, line) and converts pixels back to PDF points.
 
+Scans carry no font metadata, so italic runs are recovered from the pixels: the
+word boxes are kept alongside the geometry and handed to :mod:`reflow.italics`,
+whose per-word slants vote at line level before ``FLAG_ITALIC`` is set.
+
 Threading, not processes: pytesseract shells out to the tesseract binary, so
 real parallelism happens in those child processes and the GIL is not a limit.
 """
@@ -14,7 +18,8 @@ import pymupdf
 import pytesseract
 from PIL import Image
 
-from .model import Line, Page, Span
+from . import italics
+from .model import FLAG_ITALIC, Line, Page, Span
 
 DPI = 300
 MIN_CONF = 35
@@ -38,15 +43,24 @@ def _ocr_star(args):
     return _ocr_one(*args)
 
 
-def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
+def _render_page(pdf_path: str, pno: int, dpi: int) -> tuple[Image.Image, float, float, float]:
+    """Rasterize one page: returns (RGB image, page width, page height, px→pt scale)."""
     doc = pymupdf.open(pdf_path)
     page = doc[pno]
     page_w, page_h = page.rect.width, page.rect.height
     pix = page.get_pixmap(dpi=dpi)
     img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     doc.close()
-    scale = 72.0 / dpi  # px → PDF points
+    return img, page_w, page_h, 72.0 / dpi
 
+
+def _words_by_line(img: Image.Image, scale: float) -> list[list[dict]]:
+    """Tesseract word boxes grouped into lines.
+
+    Each word dict carries ``t`` (text), ``x0``/``y0``/``x1``/``y1`` in PDF
+    points and ``box`` = (left, top, width, height) in pixels, which is what
+    :mod:`reflow.italics` needs to look at the ink.
+    """
     data = pytesseract.image_to_data(img, output_type=pytesseract.Output.DICT, config="--psm 3")
     groups: dict[tuple, list[dict]] = {}
     for i in range(len(data["text"])):
@@ -60,19 +74,26 @@ def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
         if conf < MIN_CONF:
             continue
         key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        left, top = data["left"][i], data["top"][i]
+        width, height = data["width"][i], data["height"][i]
         groups.setdefault(key, []).append(
             {
                 "t": txt,
-                "x0": data["left"][i] * scale,
-                "y0": data["top"][i] * scale,
-                "x1": (data["left"][i] + data["width"][i]) * scale,
-                "y1": (data["top"][i] + data["height"][i]) * scale,
+                "x0": left * scale,
+                "y0": top * scale,
+                "x1": (left + width) * scale,
+                "y1": (top + height) * scale,
+                "box": (left, top, width, height),
             }
         )
+    return [sorted(words, key=lambda w: w["x0"]) for words in groups.values()]
+
+
+def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
+    img, page_w, page_h, scale = _render_page(pdf_path, pno, dpi)
 
     lines: list[Line] = []
-    for words in groups.values():
-        words.sort(key=lambda w: w["x0"])
+    for words in _words_by_line(img, scale):
         text = _join_words([w["t"] for w in words])
         if not text:
             continue
@@ -82,9 +103,11 @@ def _ocr_one(pdf_path: str, pno: int, dpi: int) -> Page:
         y1 = max(w["y1"] for w in words)
         # OCR has no font metadata: synthesize a size from the glyph box height.
         size = round(max(1.0, (y1 - y0) * 0.72), 1)
+        italic, _votes, _measured = italics.italic_vote(img, words)
         lines.append(
             Line(
-                spans=[Span(text=text, size=size, font="ocr", flags=0)],
+                spans=[Span(text=text, size=size, font="ocr",
+                            flags=FLAG_ITALIC if italic else 0)],
                 x0=x0,
                 y0=y0,
                 x1=x1,
