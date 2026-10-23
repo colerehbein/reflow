@@ -154,8 +154,49 @@ def test_regions():
           len(two_regions) == 2 and two_regions[0][1] < two_regions[1][1], str(two_regions))
 
 
-# --------------------------------------------------- 2. ImageRefs from crops
+def test_scan_edge_bands():
+    print("[figures: scan-edge shadow bands]")
+    # A 1922 scan renders its page-edge shadow as a tall, narrow ink strip down
+    # one side of the page (the spine gutter's is wide).  Vision check of the
+    # Moby-Dick rebuild: all 253 "figures" were these bands, not art.
+    img, boxes = page_with_text()
+    add_drawing(img, (180, 400, 420, 620))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, 9, img.height - 1], fill=30)                  # left edge
+    d.rectangle([img.width - 40, 0, img.width - 1, img.height - 1], fill=30)  # gutter
+    regions = figures.find_regions(img, boxes)
+    check("edge bands + one drawing -> exactly one region", len(regions) == 1, str(regions))
+    if len(regions) == 1:
+        x0, y0, x1, y1 = regions[0]
+        check("the surviving region is the mid-page drawing",
+              x0 >= 100 and x1 <= img.width - 50, str(regions[0]))
+        check("the drawing is not stretched to full page height",
+              (y1 - y0) < 0.6 * img.height, str(regions[0]))
 
+    # band alone on the page: it is the only ink, and it still is not a figure
+    band = Image.new("L", (600, 800), 255)
+    ImageDraw.Draw(band).rectangle([594, 0, 599, 799], fill=30)
+    check("a lone right-edge shadow band yields no figure",
+          figures.find_regions(band, []) == [], str(figures.find_regions(band, [])))
+
+    # ... but a band that covers >= 30% of the page is art to the margins, not
+    # shadow: keep it (protects a genuine large plate hugging one edge)
+    big = Image.new("L", (600, 800), 255)
+    fill(big, (380, 0, 599, 799))   # 36.7% of the page, touching the right edge
+    big_regions = figures.find_regions(big, [])
+    check("a tall wide one-edge region >= 30% of the page is kept",
+          len(big_regions) == 1, str(big_regions))
+
+    # extract_figures applies the same rule, so no PNG payload is built for it
+    refs = figures.extract_figures(img, boxes, 600.0, 800.0, page_no=3)
+    check("extract_figures returns only the drawing",
+          len(refs) == 1, str([(r.x0, r.y0, r.x1, r.y1) for r in refs]))
+    check("no ref hugs a page edge",
+          all(r.x0 > 0 and r.x1 < 600.0 for r in refs),
+          str([(r.x0, r.x1) for r in refs]))
+
+
+# --------------------------------------------------- 2. ImageRefs from crops
 def test_extract_figures():
     print("[figures: ImageRef crops]")
     img, boxes = page_with_text()
@@ -398,6 +439,7 @@ def test_ocr_path(tmp: str, font_file: str):
 
 def main() -> int:
     test_regions()
+    test_scan_edge_bands()
     test_extract_figures()
     test_kind_gate()
     with tempfile.TemporaryDirectory() as tmp:

@@ -50,6 +50,15 @@ INK_FRACTION = 0.06  # share of a cell that must be ink for the cell to count
 MERGE_GAP = CELL     # regions closer than this (px) are one figure
 MIN_SHARE = 0.02     # smallest figure, as a share of the page area
 MAX_REGIONS = 8      # keeps a noisy scan from producing dozens of slivers
+# A scan's page-edge shadow — a dark strip down the spine gutter or the outer
+# margin — survives the word punch-out as a tall, narrow region hugging one
+# side of the page.  Such a band is scene furniture, not art: drop it when it
+# touches exactly ONE vertical page edge (a plate that bleeds off both is real)
+# and runs at least this share of the page height.  The area ceiling protects
+# genuine art printed to one margin: a region covering EDGE_BAND_MAX_SHARE of
+# the page is a plate, not a shadow line.
+EDGE_BAND_HEIGHT = 0.60     # full-height strip, as a share of page height
+EDGE_BAND_MAX_SHARE = 0.30  # above this page share a one-edge region is kept
 
 
 def find_regions(
@@ -78,10 +87,13 @@ def find_regions(
     regions = _regions(cells, cell=cell, merge_gap=merge_gap)
 
     page_area = float(iw * ih)
+    edge_tol = max(1, cell)  # boxes are cell-quantised, so one cell of slack
     kept = []
     for x0, y0, x1, y1 in regions:
         x1, y1 = min(x1, iw), min(y1, ih)
         if (x1 - x0) * (y1 - y0) < min_share * page_area:
+            continue
+        if _edge_band((x0, y0, x1, y1), iw, ih, tol=edge_tol):
             continue
         kept.append((x0, y0, x1, y1))
     kept.sort(key=lambda b: (b[1] // cell, b[0]))
@@ -110,6 +122,8 @@ def extract_figures(
         raise ValueError(
             f"page size must be positive and finite, got {page_w!r} x {page_h!r}"
         )
+    page_w = float(page_w)
+    page_h = float(page_h)
     sx = page_w / img.width
     sy = page_h / img.height
     refs: list[ImageRef] = []
@@ -142,6 +156,26 @@ def _usable_size(value: float) -> bool:
     except (TypeError, ValueError):
         return False
     return math.isfinite(v) and v > 0.0
+
+
+def _edge_band(box: tuple[int, int, int, int], iw: int, ih: int, *,
+               tol: int) -> bool:
+    """Is *box* a scan-edge / gutter shadow strip rather than a figure?
+
+    True only for a strip that hugs exactly ONE vertical page edge (left or
+    right) and runs at least ``EDGE_BAND_HEIGHT`` of the page.  A plate that
+    bleeds off both margins touches both edges and is never a band, and a
+    one-edge region covering ``EDGE_BAND_MAX_SHARE`` of the page is kept: that
+    is art printed to one margin, not a shadow line.
+    """
+    x0, y0, x1, y1 = box
+    touches_left = x0 <= tol
+    touches_right = x1 >= iw - tol
+    if touches_left == touches_right:
+        return False
+    if y1 - y0 < EDGE_BAND_HEIGHT * ih:
+        return False
+    return (x1 - x0) * (y1 - y0) < EDGE_BAND_MAX_SHARE * iw * ih
 
 
 def _figure_xref(page_no: int, idx: int) -> int:

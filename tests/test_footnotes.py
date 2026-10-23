@@ -15,7 +15,7 @@ import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from reflow.layout import assemble  # noqa: E402
+from reflow.layout import assemble, detect_chapters  # noqa: E402
 from reflow.model import Book, Chapter, Line, Page, Span  # noqa: E402
 from reflow.write import build_epub  # noqa: E402
 
@@ -299,6 +299,64 @@ def test_same_page_consecutive_notes_split():
           " || ".join(n.text[:40] for n in notes))
 
 
+def test_toc_entries_are_not_footnotes():
+    print("- TOC entry lines are not notes, even at note size in the note band")
+    # An OCR'd CONTENTS page prints "digit. TITLE ... page-number"; that is
+    # marker-shaped, so it used to type as a footnote and sail past the
+    # heading/TOC drops into the reading text.
+    for text in ("21. THE SHARK MASSACRE. 25",
+                 "39. THE JEROBOAM'S STORY 47",
+                 "1.  THE CROTCH ........ 300"):
+        for size in (8.0, 10.0):
+            blocks = assemble([body_page(0, line(text, NOTE_TOP, size=size, page=0))])
+            check(f"{text!r} at {size}pt is not a footnote",
+                  not by_kind(blocks, "footnote"),
+                  str([(b.kind, b.text[:40]) for b in by_kind(blocks, "footnote")]))
+    # real notes keep typing as notes
+    for text in ("1. First note.", "[1] A note."):
+        blocks = assemble([body_page(0, line(text, NOTE_TOP, size=8.0, page=0))])
+        check(f"real note {text!r} is still a footnote",
+              len(by_kind(blocks, "footnote")) == 1,
+              str([(b.kind, b.text[:40]) for b in blocks]))
+
+
+def test_toc_page_text_does_not_make_a_junk_chapter():
+    print("- a numbered TOC page glued to a chapter spawns no junk chapter")
+    toc = Page(number=0, width=W, height=H)
+    toc.lines = [
+        line("PAGE — CHAP.", 90, size=10.0, page=0),
+        line("21. THE SHARK MASSACRE. 25", 640, size=8.0, page=0),
+        line("22. THE CROTCH. 26", 662, size=8.0, page=0),
+        line("23. THE JEROBOAM'S STORY 47", 684, size=8.0, page=0),
+        line("24. THE PRAIRIE ........ 300", 706, size=8.0, page=0),
+    ]
+    chapter = Page(number=1, width=W, height=H)
+    chapter.lines = [
+        line("CHAPTER 44", 120, x0=200.0, size=14.0, page=1),
+        line("The whale is a fish with a warm heart and a cold skin, and he", 160, page=1),
+        line("carries his head as a scholar carries his books: carefully,", 178, page=1),
+        line("and with an air of having read them all twice over before", 196, page=1),
+        line("breakfast on the morning of the great chase. So it was that", 214, page=1),
+        line("the Pequod beat on toward the horn of the whale fishery.", 232, page=1),
+    ]
+    blocks = assemble([toc, chapter])
+    chapters = detect_chapters(blocks)
+    junk = [c for c in chapters
+            if any(s in c.title for s in ("CROTCH", "SHARK", "JEROBOAM", "PRAIRIE"))]
+    check("no chapter is spawned from TOC entry text", not junk,
+          str([c.title for c in chapters]))
+    text = " ".join(b.text for c in chapters for b in c.blocks)
+    check("TOC entry text is absent from the reading text",
+          not any(s in text for s in ("SHARK MASSACRE", "JEROBOAM", "PRAIRIE", "THE CROTCH")),
+          text[:200])
+    check("the real chapter survives with its title",
+          any(c.title.startswith("CHAPTER 44") for c in chapters),
+          str([c.title for c in chapters]))
+    check("the real chapter keeps its prose",
+          any("Pequod" in b.text for c in chapters for b in c.blocks),
+          str([b.text[:40] for c in chapters for b in c.blocks]))
+
+
 def test_footnote_renders_in_epub():
     print("- footnotes render as <p class=\"footnote\"> with marker intact")
     note = line("[1] A note on the whale fishery and its many uses.", NOTE_TOP,
@@ -333,6 +391,8 @@ if __name__ == "__main__":
     test_band_boundary_is_strict()
     test_multiple_pages_of_notes()
     test_same_page_consecutive_notes_split()
+    test_toc_entries_are_not_footnotes()
+    test_toc_page_text_does_not_make_a_junk_chapter()
     test_footnote_renders_in_epub()
     print(f"\n{PASS} passed, {FAIL} failed")
     raise SystemExit(1 if FAIL else 0)

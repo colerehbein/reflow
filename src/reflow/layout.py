@@ -15,6 +15,7 @@ import statistics
 from collections import Counter
 
 from .model import Block, Chapter, ImageRef, Line, Page
+from .read import SUBSTRATE_SHARE
 
 ROMAN = r"(?:[ivxlcdm]+)"
 PAGE_NUM_RE = re.compile(rf"^\s*[-–—·•*]?\s*(?:{ROMAN}|\d+)\s*[-–—·•*]?\s*$", re.I)
@@ -43,6 +44,17 @@ WATERMARK_RE = re.compile(
 )
 SCENE_BREAK_RE = re.compile(r"^\s*([-–—*·•◦○⁂_]\s*){2,}\s*$")
 TOC_LINE_RE = re.compile(r"^\s*.{0,70}?[\s.·‧…]{4,}\s*\d+\s*$")
+# A numbered CONTENTS entry, straight off an OCR'd TOC page:
+#   "21. THE SHARK MASSACRE. 25", "39. THE JEROBOAM'S STORY 47"
+# It opens marker-shaped, which is why it used to type as a footnote and slip
+# past the heading-run and TOC_LINE drops into the reading text. What marks it
+# as TOC and not a note: the title is set in caps and the line ends with the
+# printed page number.
+TOC_ENTRY_RE = re.compile(
+    r"^\s*(?:\d{1,4}|[ivxlcdm]{1,7})[.)]\s+[A-Z0-9][A-Z0-9 ,.'’\-–—&()/]*?\s+\d{1,4}\s*$"
+)
+# dotted leader: 3+ consecutive dots anywhere in the line
+TOC_LEADER_RE = re.compile(r"[.·‧…]{3,}")
 DROP_CAP_RE = re.compile(r"^[A-Z0-9('“'\"‘]$|^[A-Z]{1,2}$")
 
 TOP_BAND = 0.10   # share of page height where running heads live
@@ -209,7 +221,8 @@ def assemble(pages: list[Page]) -> list[Block]:
         ]
         for img in page.images:
             share = img.area / max(1.0, page.width * page.height)
-            if img.kind == "substrate" and share >= 0.6 and page.text_chars >= 40:
+            if (img.kind == "substrate" and share >= SUBSTRATE_SHARE
+                    and page.text_chars >= 40):
                 continue  # full-page scan substrate, not a content illustration
             if img.area >= 0.02 * page.width * page.height:
                 events.append((img.y0, 0, img))
@@ -325,6 +338,22 @@ def assemble(pages: list[Page]) -> list[Block]:
     return blocks
 
 
+def _is_toc_line(text: str) -> bool:
+    """Is this line a CONTENTS entry rather than a note or reading text?
+
+    Three signals, none of which appear in prose or in a real note: a dotted
+    leader, TOC_LINE_RE's leader-plus-page-number shape, or the numbered entry
+    shape "N. TITLE ... 25". Used both to keep TOC lines out of the footnotes
+    and to drop them from the reading text.
+    """
+    t = text.strip()
+    if not t:
+        return False
+    if TOC_LINE_RE.match(t) or TOC_ENTRY_RE.match(t):
+        return True
+    return bool(TOC_LEADER_RE.search(t))
+
+
 def _is_footnote_line(line: Line, page: Page, body_size: float) -> bool:
     """Is this line a note at the foot of its page?
 
@@ -342,6 +371,10 @@ def _is_footnote_line(line: Line, page: Page, body_size: float) -> bool:
         return False
     if PAGE_NUM_RE.match(text):
         return False  # a printed folio that furniture stripping missed
+    if _is_toc_line(text):
+        # a CONTENTS entry printed in the note zone: "21. THE SHARK MASSACRE.
+        # 25" is marker-shaped, but a note never ends on a bare page number.
+        return False
     if line.max_size < body_size * FOOTNOTE_SIZE_RATIO:
         return True
     return bool(NOTE_MARKER_RE.match(text))
@@ -549,7 +582,7 @@ def detect_chapters(blocks: list[Block]) -> list[Chapter]:
             numeral = _numeral_heading(b.text)
             if in_toc and not (numeral and _has_body_ahead(resolved, k)):
                 continue  # TOC entry or title page
-            if TOC_LINE_RE.match(b.text):
+            if _is_toc_line(b.text):
                 continue
             if not _has_body_ahead(resolved, k):
                 continue  # TOC entry / title page / end stamp
@@ -563,8 +596,8 @@ def detect_chapters(blocks: list[Block]) -> list[Chapter]:
             chapters.append(cur)
         if in_toc:
             continue  # TOC region body: entries and column headers
-        if TOC_LINE_RE.match(b.text):
-            continue
+        if _is_toc_line(b.text):
+            continue  # TOC entry that survived the footnote/heading guards
         cur.blocks.append(b)
 
     if not seen_first_heading and chapters:
