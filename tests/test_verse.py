@@ -50,7 +50,7 @@ def verse_page() -> Page:
         line("the deck, waiting for the word that would send the boats away,", 315),
         line("and nothing was heard but the wash of the sea against the hull.", 330),
         line("Then the old harpooner lifted up his voice and sang these lines:", 345),
-        line("Then the old harpooner lifted up his voice and sang these lines:", 360),
+        line("and the crew fell silent around him, waiting for the song:", 360),
         # stanza: indented > 1.6em, narrow lines (< 72% of the column)
         line("The breeze is fresh, the sky is clear,", 380, x0=100.0, width=200.0),
         line("the whale is near at hand,", 392, x0=100.0, width=180.0),
@@ -98,22 +98,25 @@ def test_verse_renders_with_br(verse: Block | None):
         check("verse block available for rendering", False, "no verse block")
         return
     book = Book(title="V", chapters=[Chapter(title="Canto", blocks=[verse])])
-    out = os.path.join(tempfile.mkdtemp(prefix="reflow-verse-"), "verse_test.epub")
-    build_epub(book, out)
-    with zipfile.ZipFile(out) as z:
-        xhtml = "".join(z.read(n).decode("utf-8") for n in z.namelist()
-                        if n.endswith((".xhtml", ".html")))
+    with tempfile.TemporaryDirectory(prefix="reflow-verse-") as td:
+        out = os.path.join(td, "verse_test.epub")
+        build_epub(book, out)
+        with zipfile.ZipFile(out) as z:
+            xhtml = "".join(z.read(n).decode("utf-8") for n in z.namelist()
+                            if n.endswith((".xhtml", ".html")))
     check("verse class rendered", 'class="verse"' in xhtml, xhtml[:300])
     check("br between verse lines", "<br/>" in xhtml, xhtml[:300])
     check("all four lines present", xhtml.count("<br/>") >= 3,
           f"br count={xhtml.count('<br/>')}")
-    body = xhtml[xhtml.find('class="verse"'):]
+    vi = xhtml.find('class="verse"')
+    body = xhtml[vi:vi + 200] if vi >= 0 else "<verse class missing>"
     check("no newline survives into markup text",
           "The breeze is fresh, the sky is clear," in xhtml and
           "clear,\nthe whale" not in xhtml,
           body[:200])
-    check("verse not rendered as a footnote/plain paragraph",
-          'class="footnote"' not in xhtml, body[:120])
+    check("stanza wrapped in exactly one verse paragraph, no bare <p>",
+          xhtml.count('<p class="verse">') == 1 and "<p>" not in xhtml,
+          f"verse_p={xhtml.count('<p class=\"verse\">')} bare_p={xhtml.count('<p>')}")
 
 
 if __name__ == "__main__":

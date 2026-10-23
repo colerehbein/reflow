@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
+import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from reflow.layout import assemble  # noqa: E402
-from reflow.model import Line, Page, Span  # noqa: E402
+from reflow.model import Book, Chapter, Line, Page, Span  # noqa: E402
+from reflow.write import build_epub  # noqa: E402
 
 PASS = 0
 FAIL = 0
@@ -185,6 +188,9 @@ def test_page_number_is_not_a_footnote():
     blocks = assemble([body_page(0, num)])
     check("bare numeral not typed as footnote", not by_kind(blocks, "footnote"),
           str([(b.kind, b.text[:20]) for b in blocks if b.kind == "footnote"]))
+    check("numeral line survives somewhere in the output",
+          any("21" in b.text for b in blocks),
+          "numeral vanished entirely from the block stream")
 
 
 def test_digit_initial_prose_is_not_a_note():
@@ -274,6 +280,45 @@ def test_multiple_pages_of_notes():
           str([n.text[:10] for n in notes]))
 
 
+def test_same_page_consecutive_notes_split():
+    print("- two marked notes on one page become two footnote blocks")
+    n1 = line("1 First note at the foot of the page, small type.", NOTE_TOP, size=8.0, page=0)
+    n2 = line("2 Second note at the foot of the same page, small type.", NOTE_TOP + 12,
+              size=8.0, page=0)
+    pg = body_page(0)
+    pg.lines += [n1, n2]
+    blocks = assemble([pg])
+    notes = by_kind(blocks, "footnote")
+    check("two footnote blocks on one page", len(notes) == 2,
+          str([(b.kind, b.text[:25]) for b in blocks]))
+    check("each note keeps its own marker",
+          [n.text[:1] for n in notes] == ["1", "2"],
+          str([n.text[:12] for n in notes]))
+    check("no note absorbed body prose",
+          not any("Ishmael" in n.text for n in notes),
+          " || ".join(n.text[:40] for n in notes))
+
+
+def test_footnote_renders_in_epub():
+    print("- footnotes render as <p class=\"footnote\"> with marker intact")
+    note = line("[1] A note on the whale fishery and its many uses.", NOTE_TOP,
+                size=8.0, page=0)
+    blocks = assemble([body_page(0, note)])
+    book = Book(title="T", chapters=[Chapter(title="C", blocks=blocks)])
+    with tempfile.TemporaryDirectory(prefix="reflow-fn-") as td:
+        out = os.path.join(td, "fn_test.epub")
+        build_epub(book, out)
+        with zipfile.ZipFile(out) as z:
+            xhtml = "".join(z.read(n).decode("utf-8") for n in z.namelist()
+                            if n.endswith((".xhtml", ".html")))
+    check("footnote class rendered", 'class="footnote"' in xhtml, xhtml[:300])
+    check("marker intact at the start of the footnote paragraph",
+          '<p class="footnote">[1]' in xhtml,
+          xhtml[max(0, xhtml.find("footnote") - 20):][:140])
+    check("note text present in markup", "[1] A note on the whale fishery" in xhtml,
+          "note text missing from epub")
+
+
 if __name__ == "__main__":
     test_small_size_note()
     test_marker_note_at_body_size()
@@ -287,5 +332,7 @@ if __name__ == "__main__":
     test_size_boundary_is_strict()
     test_band_boundary_is_strict()
     test_multiple_pages_of_notes()
+    test_same_page_consecutive_notes_split()
+    test_footnote_renders_in_epub()
     print(f"\n{PASS} passed, {FAIL} failed")
     raise SystemExit(1 if FAIL else 0)

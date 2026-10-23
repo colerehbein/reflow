@@ -51,6 +51,9 @@ BOTTOM_BAND = 0.12
 # Footnotes live below the text block at the foot of a page. Two independent
 # signals: smaller type than the body, or a note marker opening the line. The
 # band is generous (0.78) because note runs start above the printed footer.
+# NOTE: FOOTNOTE_BAND is a threshold from the TOP (line.bottom beyond this
+# fraction of page height is note zone) — unlike TOP_BAND/BOTTOM_BAND, which
+# are band shares. FOOTNOTE_SIZE_RATIO mirrors write.py's p.footnote 0.85em.
 FOOTNOTE_BAND = 0.78
 FOOTNOTE_SIZE_RATIO = 0.85
 # A bare numeral only marks a note when it is punctuated ("2. ", "3) ") or when
@@ -231,13 +234,21 @@ def assemble(pages: list[Page]) -> list[Block]:
             # footnote? Notes are their own blocks and may never join body text.
             if _is_footnote_line(line, page, body_size):
                 page_changed = prev is not None and prev.page_no != line.page_no
-                if cur_kind != "footnote" or page_changed:
+                m = NOTE_MARKER_RE.match(text)
+                marker = m.group(0).strip() if m else None
+                open_marker = None
+                if cur_kind == "footnote" and cur:
+                    m0 = NOTE_MARKER_RE.match(cur[0].text)
+                    open_marker = m0.group(0).strip() if m0 else None
+                # a line opening with a different marker starts a NEW note
+                new_marker = marker is not None and marker != open_marker
+                if cur_kind != "footnote" or page_changed or new_marker:
                     flush()  # the prose above the note closes before the note opens
                 if not cur:
                     cur = [line]
                     cur_kind = "footnote"
                 else:
-                    cur.append(line)  # run of note lines stays one note block
+                    cur.append(line)  # wrap lines of one note stay one block
                 prev = line
                 continue
 
@@ -321,7 +332,8 @@ def _is_footnote_line(line: Line, page: Page, body_size: float) -> bool:
     the body text, or a line that opens with a note marker ("1", "12.", "[3]",
     "*", "†", "‡", "§"). The band starts at 0.78 of the page height so note
     runs are caught above the printed page number, which strip_furniture has
-    usually removed already.
+    usually removed already. Known limitation: roman-numeral note markers
+    ("i.", "iv") are not recognised (backlog).
     """
     text = line.text
     if not text or page.height <= 0:
