@@ -48,6 +48,13 @@ DROP_CAP_RE = re.compile(r"^[A-Z0-9('“'\"‘]$|^[A-Z]{1,2}$")
 TOP_BAND = 0.10   # share of page height where running heads live
 BOTTOM_BAND = 0.12
 
+# Footnotes live below the text block at the foot of a page. Two independent
+# signals: smaller type than the body, or a note marker opening the line. The
+# band is generous (0.78) because note runs start above the printed footer.
+FOOTNOTE_BAND = 0.78
+FOOTNOTE_SIZE_RATIO = 0.85
+NOTE_MARKER_RE = re.compile(r"^\s*(\[\d+\]|\d+[.)]?|[*†‡§])\s")
+
 
 # ---------------------------------------------------------------- furniture
 
@@ -185,6 +192,11 @@ def assemble(pages: list[Page]) -> list[Block]:
         left, right = page_edges(page)
         col_width = right - left
         page_lines = [l for l in page.lines if l.kind == "body" and l.text]
+        # verse needs a lookahead: a stanza's FIRST line can only be recognised
+        # as verse once the line after it is verse-shaped too (id-keyed because
+        # Line carries a list field and is unhashable)
+        ordered = sorted(page_lines, key=lambda l: l.top)
+        next_text_line = {id(a): b for a, b in zip(ordered, ordered[1:])}
         events: list[tuple[float, int, object]] = [
             (l.top, 1, l) for l in page_lines
         ]
@@ -212,6 +224,24 @@ def assemble(pages: list[Page]) -> list[Block]:
                 blocks.append(Block(kind="scene_break", text="* * *"))
                 prev = line
                 continue
+            # footnote? Notes are their own blocks and may never join body text.
+            if _is_footnote_line(line, page, body_size):
+                page_changed = prev is not None and prev.page_no != line.page_no
+                if cur_kind != "footnote" or page_changed:
+                    flush()  # the prose above the note closes before the note opens
+                if not cur:
+                    cur = [line]
+                    cur_kind = "footnote"
+                else:
+                    cur.append(line)  # run of note lines stays one note block
+                prev = line
+                continue
+
+            # body text while a note block is open: the note ends here, and the
+            # body starts a NEW paragraph (never a continuation of the note)
+            if cur_kind == "footnote":
+                flush()
+
             # heading?
             head_kind = _heading_kind(line, body_size, prev, page, em)
             if head_kind:
@@ -234,23 +264,39 @@ def assemble(pages: list[Page]) -> list[Block]:
             )
             breaks_para = (indented or big_gap) and not hyphenated
 
-            if not cur:
+            # verse: indented narrow lines that run together (a stanza). The
+            # FIRST line is only known to be verse because the next line is
+            # verse-shaped too, so look one line ahead on this page.
+            verse_here = _verse_line(line, left, col_width, em)
+            nxt = next_text_line.get(id(line))
+            starts_verse = (
+                verse_here
+                and nxt is not None
+                and _verse_line(nxt, left, col_width, em)
+                and not big_gap
+            )
+            continues_verse = (
+                verse_here
+                and prev is not None
+                and not big_gap
+                and (same_page or cur_kind == "verse")
+                and _verse_line(prev, left, col_width, em)
+            )
+
+            if starts_verse and cur_kind != "verse":
+                flush()
+                cur = [line]
+                cur_kind = "verse"
+            elif not cur:
                 cur = [line]
                 cur_kind = "paragraph"
+            elif continues_verse:
+                cur.append(line)
             elif breaks_para:
                 # paragraph break (indent) or block change (gap)
                 flush()
                 cur = [line]
                 cur_kind = "paragraph"
-            elif (
-                prev is not None
-                and _verse_line(line, left, col_width, em)
-                and _verse_line(prev, left, col_width, em)
-            ):
-                if cur_kind != "verse":
-                    flush()
-                    cur_kind = "verse"
-                cur.append(line)
             else:
                 if cur_kind == "verse":
                     flush()
@@ -262,6 +308,27 @@ def assemble(pages: list[Page]) -> list[Block]:
     blocks = _join_paragraphs(blocks, body_size)
     blocks = _rejoin_dropcaps(blocks, body_size)
     return blocks
+
+
+def _is_footnote_line(line: Line, page: Page, body_size: float) -> bool:
+    """Is this line a note at the foot of its page?
+
+    Two signals, either sufficient inside the bottom band: smaller type than
+    the body text, or a line that opens with a note marker ("1", "12.", "[3]",
+    "*", "†", "‡", "§"). The band starts at 0.78 of the page height so note
+    runs are caught above the printed page number, which strip_furniture has
+    usually removed already.
+    """
+    text = line.text
+    if not text or page.height <= 0:
+        return False
+    if line.bottom <= page.height * FOOTNOTE_BAND:
+        return False
+    if PAGE_NUM_RE.match(text):
+        return False  # a printed folio that furniture stripping missed
+    if line.max_size < body_size * FOOTNOTE_SIZE_RATIO:
+        return True
+    return bool(NOTE_MARKER_RE.match(text))
 
 
 def _verse_line(line: Line, left: float, col_width: float, em: float) -> bool:
