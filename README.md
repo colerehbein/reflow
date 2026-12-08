@@ -18,8 +18,10 @@ rebuilds the published behavior spec independently.
 - **Paragraphs joined across pages** (and across line-end hyphens)
 - **Drop caps rejoined** into their word
 - **Chapters become a real TOC** (nav), TOC pages themselves dropped
+- **Footnotes separated** from body text (marker/band rules → `p.footnote`)
+- **Italics kept** — inline `<i>` runs; scans recover them by ink-slant
 - Verse, letters and scene breaks (`* * *`) kept as such
-- Drawings kept as images
+- **Scanned figures extracted** — illustrations cropped out of the page bitmap
 - Output is deliberately simple XHTML — stock e-reader software parses it best
 
 ## Status of each promise
@@ -32,20 +34,24 @@ rebuilds the published behavior spec independently.
 | hyphen resolution | yes | yes |
 | drop caps rejoined | yes (size-based) | yes (shape-based, best effort) |
 | chapter TOC | yes | yes |
-| italics kept | yes — inline `<i>` runs | no (OCR has no font data) |
+| italics kept | yes — inline `<i>` runs | yes — ink-slant classifier (synthetic-render validation: precision & recall 1.0, n=36) |
+| footnotes separated | yes (marker/band rules) | yes (same rules; marker-based) |
 | verse / scene breaks | yes | yes (indent-based) |
-| images kept | yes (embedded figures) | no — figures live inside the page bitmap and are not extracted |
+| images kept | yes (embedded figures) | yes — non-text ink regions cropped (Rackham Carol: 9/30 pages, 10 crops, mean area share 0.27) |
 
 Known honest gaps vs the reference product:
 
-- **Footnotes: not yet separated.** Footnote text currently flows into body
-  paragraphs (roadmap: marker/rule detection + endnote or pop-up handling).
-  Do not convert footnote-heavy scholarly editions yet.
-- **Italics on scans**: tesseract's TSV carries no font style. Born-digital
-  PDFs keep inline `<i>` runs; scans lose them (~1.7 italic phrases per 1,000
-  words measured in Moby-Dick — scholarly words, foreign terms, book titles).
-- **Scanned figures**: figures live inside the page bitmap and are not
-  extracted (image-only pages such as frontispieces are kept whole).
+- **Footnote detection is rule-based** (marker `[1]`/`1.`/`*†‡§` forms, size
+  and bottom-band gates): notes need a marker or smaller type at the foot of
+  the page. Roman-numeral markers (`i.`, `iv`) are not recognized, and a
+  markerless note set at body size can bleed into the paragraph. Notes render
+  as `p.footnote` blocks, not EPUB pop-up links.
+- **Scan italics are validated on synthetic renders** (precision & recall 1.0
+  against 36 known words) — real-scan accuracy is bounded by that, not equal
+  to it; the slant classifier has not been scored on printed books.
+- **Figure extraction is heuristic** (ink outside word boxes, ≥2% of page):
+  catches plates, vignettes and drawings; art with text woven through it can
+  crop imperfectly, and crops are not downsampled.
 - **Two-column layouts** are not handled (single-column assumption).
 - Small caps not reconstructed on scans (uppercase preserved as-is).
 
@@ -75,18 +81,28 @@ comparable.
 src/reflow/model.py      data model (spans → lines → pages → blocks → chapters)
 src/reflow/read.py       READING: pymupdf text+layout extraction, scan detection
 src/reflow/ocr.py        OCR: parallel tesseract, word boxes → lines
-src/reflow/layout.py     LAYOUT: furniture strip, paragraph join, drop caps, chapters
+src/reflow/italics.py    scan italics: word-crop ink-slant classifier
+src/reflow/figures.py    scan figures: non-text ink regions → cropped images
+src/reflow/layout.py     LAYOUT: furniture strip, paragraph join, drop caps,
+                         footnotes, chapters
 src/reflow/write.py      WRITING: EPUB3 (ebooklib), one file per chapter
 src/reflow/pipeline.py   READING → OCR → LAYOUT → WRITING + report
-tests/run_tests.py       synthetic-fixture tests for every promise above
+tests/                   run_tests + footnote, verse, figure, italics suites
 recon/RECON.md           REA evidence ledger for rifflepages.com
 ```
 
 ## Tests
 
 ```bash
-env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/run_tests.py
+env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/run_tests.py            # 26
+env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/test_footnotes.py       # 61
+env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/test_verse.py           # 11
+env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/test_figures.py         # 56
+env -u PYTHONPATH PYTHONPATH=src .venv/bin/python tests/test_ocr_enrichment.py  # 35
 ```
+
+189 checks total. Every gap-closure package went through spec and
+code-quality review with mutation probes — deleting a gate fails its test.
 
 ## License
 

@@ -43,6 +43,33 @@ domain, 382 pp) + synthetic defect fixtures (`tests/run_tests.py`).
 8. **OCR threading** — ThreadPoolExecutor, not processes: pytesseract shells
    out to the tesseract binary, so parallelism is in those child processes and
    multiprocessing spawn only causes breakage.
+9. **Footnotes: marker rule + two gates.** A note line has a marker
+   (`[1]`, `1.`, `1)`, `*†‡§` — a bare digit needs `[.)]` or a capitalized
+   next word, so "1941 was the year…" stays body) AND is small enough
+   (`≤0.85×` body size) OR low enough (line bottom beyond `0.78` of page
+   height). Boundaries are strict. A line opening with a *different* marker
+   starts a new note; wrap lines join their parent note.
+10. **Scan italics: deskew search, not slope regression.** Shear the
+    binarized word crop, score column concentration, take the argmax — gated
+    on beating the upright score (`MIN_GAIN`) so solid ink slabs don't count.
+    Line-level majority vote; unmeasurable words don't vote. Constants and
+    validation live in `tests/test_ocr_enrichment.py` (synthetic renders,
+    precision & recall 1.0, n=36 — bounds real-scan accuracy, does not equal
+    it).
+11. **Scan figures: ink outside word boxes.** Dilate tesseract boxes, bin the
+    rest into 14px cells, flood 8-connected cells, drop regions <2% of the
+    page. `ImageRef.kind` is decided by page share (≥`SUBSTRATE_SHARE`=0.6 →
+    substrate), never by which extractor produced the pixels; only substrate
+    is dropped on text pages, so full-page plates survive.
+12. **TOC entries never type as footnotes; edge bands never type as figures**
+    (both learned from a corpus rebuild, not unit tests). OCR'd CONTENTS
+    entries ("21. THE SHARK MASSACRE. 25") are marker-shaped and steal the
+    footnote kind before the heading classifier runs — a TOC-ish line (dotted
+    leader, `TOC_LINE_RE` shape, or marker + caps title + trailing printed
+    page number) is excluded from note typing and dropped in chapter
+    assembly. Figure regions touching exactly one vertical page edge and
+    spanning ≥60% of page height are scan gutter/edge shadows — dropped
+    unless ≥30% of the page (genuine large art).
 
 ## Verified behavior (Moby-Dick 1922 scan, v8)
 
@@ -55,9 +82,16 @@ reference product's own heuristic `ocrPageCount >= pageCount/2`).
 
 ## Honest gaps vs the reference product
 
-- **Italics on scans**: tesseract's TSV carries no font style. Born-digital
-  PDFs keep italics (pymupdf font flags); scans lose them. A slant-classifier
-  over word crops is the fix and is not implemented.
+- **Footnote detection is rule-based** (lock 9): notes need a marker or
+  smaller type at the foot of the page. Roman-numeral markers (`i.`, `iv`)
+  are not recognized; a markerless note at body size can bleed into the
+  paragraph. Notes render as `p.footnote` blocks, not EPUB pop-up links.
+- **Scan italics validated on synthetic renders only** (lock 10): precision
+  & recall 1.0 against 36 known words bounds real-scan accuracy but does not
+  equal it — not yet scored on printed books.
+- **Figure extraction is heuristic** (lock 11): catches plates, vignettes
+  and drawings; art with text woven through it can crop imperfectly, and
+  crops are not downsampled.
 - **Footnote pop-ups**: kept as `p.footnote` paragraphs, not EPUB pop-up
   links.
 - **OCR noise is inherited verbatim** from the source's hidden text layer
